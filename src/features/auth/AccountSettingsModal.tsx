@@ -7,9 +7,7 @@ import { getFriendlyAuthError, signOut, updatePassword } from '../../services/au
 import { Building, Check, Copy, Cpu, Database, KeyRound, LogOut, RefreshCw, X } from 'lucide-react';
 import { AuthMessage } from './AuthPageLayout';
 import { PasswordField } from './PasswordField';
-import schemaSql from '../../services/supabaseSchema.sql?raw';
-import authSetupSql from '../../../supabase/auth_setup.sql?raw';
-import dataSetupSql from '../../../supabase/data_setup.sql?raw';
+import completeMigrationSql from '../../../supabase/migrations/001_complete_supabase_migration.sql?raw';
 
 interface AccountSettingsModalProps {
   isOpen: boolean;
@@ -158,7 +156,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
   };
 
   const handleCopySql = async () => {
-    await navigator.clipboard.writeText(`${schemaSql}\n\n${authSetupSql}\n\n${dataSetupSql}`);
+    await navigator.clipboard.writeText(completeMigrationSql);
     setSqlCopied(true);
     window.setTimeout(() => setSqlCopied(false), 3000);
   };
@@ -321,12 +319,12 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
           {activeTab === 'sql' && (
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-3">
-                <p className="text-xs leading-5 text-slate-400">Copy all setup scripts. Run the existing schema first, then auth and data setup.</p>
+                <p className="text-xs leading-5 text-slate-400">Copy the complete idempotent Supabase SQL migration script and run it in your Supabase SQL Editor.</p>
                 <button type="button" onClick={handleCopySql} className="flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
                   {sqlCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}{sqlCopied ? 'Copied' : 'Copy SQL Setup'}
                 </button>
               </div>
-              <p className="text-xs leading-5 text-slate-500">The scripts add the auth profile trigger and data tables; they do not connect to the database from this app.</p>
+              <p className="text-xs leading-5 text-slate-500">Creates or updates all 13 tables, indexes, RLS policies, auth trigger, and atomic RPCs without deleting existing data.</p>
             </div>
           )}
         </div>

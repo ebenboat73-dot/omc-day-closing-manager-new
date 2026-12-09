@@ -296,38 +296,91 @@ function mapIndexEntry(row: Row, totalSalesLitres: number): ReportIndexEntry {
   };
 }
 
-async function getWorkspaceRow(userId: string, createIfMissing = true): Promise<{ client: SupabaseClient; user: User; row: Row }> {
-  const { client, user } = await getAuthenticatedUser(userId);
-  const { data, error } = await client
-    .from('workspaces')
-    .select('*')
-    .eq('owner_user_id', user.id)
-    .order('created_at', { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  throwDatabaseError(error);
+const workspaceInitInFlight = new Map<string, Promise<{ client: SupabaseClient; user: User; row: Row }>>();
 
-  let row = data as Row | null;
-  if (!row && createIfMissing) {
-    const metadata = user.user_metadata ?? {};
-    const { data: created, error: insertError } = await client
+async function resolveWorkspaceRow(
+  userId: string,
+  createIfMissing = true,
+  hints?: { stationName?: string; managerName?: string }
+): Promise<{ client: SupabaseClient; user: User; row: Row }> {
+  const { client, user } = await getAuthenticatedUser(userId);
+  const metadata = user.user_metadata ?? {};
+  const stationHint = hints?.stationName?.trim() || textValue(metadata.station_name) || null;
+  const managerHint = hints?.managerName?.trim() || textValue(metadata.full_name) || null;
+
+  let row: Row | null = null;
+  if (createIfMissing) {
+    const rpcResult = await client.rpc('ensure_user_workspace', {
+      p_station_name: stationHint,
+      p_manager_name: managerHint,
+    });
+    if (!rpcResult.error && rpcResult.data) {
+      row = rpcResult.data as Row;
+    } else if (rpcResult.error && rpcResult.error.code !== 'PGRST202' && rpcResult.error.code !== '42883') {
+      throwDatabaseError(rpcResult.error);
+    }
+  }
+
+  if (!row) {
+    const { data, error } = await client
       .from('workspaces')
-      .insert({
-        owner_user_id: user.id,
-        station_name: textValue(metadata.station_name, 'My Station') || 'My Station',
-        manager_name: textValue(metadata.full_name),
-        omc_brand: 'Onyxma Energy',
-        currency_symbol: '¢',
-      })
       .select('*')
-      .single();
-    throwDatabaseError(insertError);
-    row = created as Row;
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    throwDatabaseError(error);
+    row = data as Row | null;
+
+    if (!row && createIfMissing) {
+      const { data: created, error: insertError } = await client
+        .from('workspaces')
+        .insert({
+          owner_user_id: user.id,
+          station_name: stationHint || 'My Station',
+          manager_name: managerHint || '',
+          omc_brand: 'Onyxma Energy',
+          currency_symbol: '¢',
+        })
+        .select('*')
+        .single();
+      throwDatabaseError(insertError);
+      row = created as Row;
+    }
+
+    if (row && createIfMissing) {
+      const role = textValue(row.owner_user_id) === user.id ? 'owner' : 'manager';
+      const { error: memberError } = await client
+        .from('workspace_members')
+        .upsert(
+          { workspace_id: textValue(row.id), user_id: user.id, role },
+          { onConflict: 'workspace_id,user_id', ignoreDuplicates: true }
+        );
+      if (memberError && memberError.code !== 'PGRST205') {
+        throwDatabaseError(memberError);
+      }
+    }
   }
 
   if (!row) throw new Error('No station workspace is available for this account.');
   if (createIfMissing) await ensureWorkspaceDefaults(client, row);
   return { client, user, row };
+}
+
+async function getWorkspaceRow(
+  userId: string,
+  createIfMissing = true,
+  hints?: { stationName?: string; managerName?: string }
+): Promise<{ client: SupabaseClient; user: User; row: Row }> {
+  if (!createIfMissing) {
+    return resolveWorkspaceRow(userId, false, hints);
+  }
+  const existing = workspaceInitInFlight.get(userId);
+  if (existing) return existing;
+  const promise = resolveWorkspaceRow(userId, true, hints).finally(() => {
+    workspaceInitInFlight.delete(userId);
+  });
+  workspaceInitInFlight.set(userId, promise);
+  return promise;
 }
 
 async function ensureWorkspaceDefaults(client: SupabaseClient, workspace: Row): Promise<void> {
@@ -352,7 +405,9 @@ async function ensureWorkspaceDefaults(client: SupabaseClient, workspace: Row): 
       is_active: product.isActive,
       unit_price: product.unitPrice,
     }));
-    const { error } = await client.from('products').insert(defaults);
+    const { error } = await client
+      .from('products')
+      .upsert(defaults, { onConflict: 'workspace_id,code', ignoreDuplicates: true });
     throwDatabaseError(error);
   }
 
@@ -436,6 +491,18 @@ async function requireWorkspace(userId: string): Promise<{ client: SupabaseClien
   return { client, workspace: mapWorkspace(row), row };
 }
 
+export async function ensureWorkspaceInitialized(
+  userId: string,
+  hints?: { stationName?: string; managerName?: string }
+): Promise<StationWorkspace> {
+  const { client, row } = await getWorkspaceRow(userId, true, hints);
+  const workspace = mapWorkspace(row);
+  await client
+    .from('report_format_settings')
+    .upsert({ workspace_id: workspace.id, settings: DEFAULT_REPORT_FORMAT_SETTINGS }, { onConflict: 'workspace_id', ignoreDuplicates: true });
+  return workspace;
+}
+
 export async function getOrCreateWorkspace(userId: string): Promise<StationWorkspace> {
   const { workspace } = await requireWorkspace(userId);
   return workspace;
@@ -458,7 +525,6 @@ export async function updateWorkspace(
     .from('workspaces')
     .update(patch)
     .eq('id', workspace.id)
-    .eq('owner_user_id', userId)
     .select('*')
     .single();
   throwDatabaseError(error);

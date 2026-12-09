@@ -59,6 +59,7 @@ import { PhotoPreviewModal } from './features/meters/PhotoPreviewModal';
 import { DischargeReportSection } from './features/discharge/DischargeReportSection';
 import { PriceChangeSection } from './features/pricechange/PriceChangeSection';
 import { ReportFormatManager } from './features/formats/ReportFormatManager';
+import completeMigrationSql from '../supabase/migrations/001_complete_supabase_migration.sql?raw';
 import {
   Fuel,
   Layers,
@@ -72,6 +73,8 @@ import {
   ChevronRight,
   LogOut,
   Sparkles,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 export default function App() {
@@ -114,6 +117,7 @@ export default function App() {
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
   const [isSendModalOpen, setIsSendModalOpen] = useState(false);
+  const [sqlCopied, setSqlCopied] = useState(false);
 
   // In-app camera state for pump meter
   const [activeCameraPump, setActiveCameraPump] = useState<ReportPumpReading | null>(null);
@@ -683,14 +687,47 @@ export default function App() {
     );
   }
 
+  const handleCopySqlSetup = async () => {
+    await navigator.clipboard.writeText(completeMigrationSql);
+    setSqlCopied(true);
+    window.setTimeout(() => setSqlCopied(false), 3000);
+  };
+
   if (!report || !workspace || report.reportDate !== selectedDate) {
+    const isMissingSchema = Boolean(
+      dataError && /schema cache|does not exist|could not find the table/i.test(dataError)
+    );
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
         <div className="max-w-md space-y-4 text-center">
           <p role="alert" className="text-sm text-rose-300">{dataError || 'Could not load station data.'}</p>
-          <button type="button" onClick={reloadWorkspaceAndData} className="rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-bold text-slate-950">
-            Retry
-          </button>
+          {isMissingSchema && (
+            <p className="text-xs leading-5 text-slate-400">
+              Your Supabase database tables have not been created yet. Copy the SQL setup script and run it in your Supabase SQL Editor, then click Retry.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {isMissingSchema && (
+              <button
+                type="button"
+                onClick={() => { void handleCopySqlSetup(); }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-200 hover:bg-amber-500/20"
+              >
+                {sqlCopied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {sqlCopied ? 'SQL Copied' : 'Copy SQL Setup'}
+              </button>
+            )}
+            <button type="button" onClick={reloadWorkspaceAndData} className="rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-bold text-slate-950">
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => { void handleSignOut(); }}
+              className="rounded-xl border border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-300 hover:bg-slate-900"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
       </div>
     );

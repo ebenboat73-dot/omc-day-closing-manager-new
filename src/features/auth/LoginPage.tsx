@@ -3,31 +3,48 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './AuthContext';
 import { AuthMessage, AuthPageLayout, SubmitButton } from './AuthPageLayout';
 import { PasswordField } from './PasswordField';
-import { getFriendlyAuthError, signIn } from '../../services/authService';
+import { getFriendlyAuthError, isUnconfirmedEmailError, signIn } from '../../services/authService';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PENDING_EMAIL_KEY = 'omc_pending_verification_email';
 
 export default function LoginPage() {
-  const [email, setEmail] = useState('');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const state = location.state as { from?: string; message?: string; email?: string } | null;
+  const [email, setEmail] = useState(state?.email ?? '');
   const [password, setPassword] = useState('');
   const [stayLoggedIn, setStayLoggedIn] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [needsVerification, setNeedsVerification] = useState(false);
   const [redirectAfterLogin, setRedirectAfterLogin] = useState(false);
   const { user } = useAuth();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const state = location.state as { from?: string; message?: string } | null;
   const destination = state?.from?.startsWith('/') && state.from !== '/login' ? state.from : '/app';
 
   useEffect(() => {
     if (user && redirectAfterLogin) navigate(destination, { replace: true });
   }, [user, redirectAfterLogin, destination, navigate]);
 
+  function handleOpenVerification() {
+    const trimmedEmail = email.trim();
+    if (trimmedEmail) {
+      try {
+        sessionStorage.setItem(PENDING_EMAIL_KEY, trimmedEmail);
+      } catch {
+        // Ignore storage error
+      }
+    }
+    navigate('/check-email', { state: { email: trimmedEmail } });
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     setError('');
-    if (!EMAIL_PATTERN.test(email.trim())) {
+    setNeedsVerification(false);
+    const trimmedEmail = email.trim();
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
       setError('Enter a valid email address.');
       return;
     }
@@ -37,13 +54,27 @@ export default function LoginPage() {
     }
     setSubmitting(true);
     try {
-      const result = await signIn(email, password, stayLoggedIn);
+      const result = await signIn(trimmedEmail, password, stayLoggedIn);
       if (!result.session) {
-        setError('Please confirm your email before signing in. Check your inbox for the confirmation link.');
+        try {
+          sessionStorage.setItem(PENDING_EMAIL_KEY, trimmedEmail);
+        } catch {
+          // Ignore storage error
+        }
+        setNeedsVerification(true);
+        setError('Please confirm your email with your 6-digit code before signing in.');
       } else {
         setRedirectAfterLogin(true);
       }
     } catch (authError) {
+      if (isUnconfirmedEmailError(authError)) {
+        try {
+          sessionStorage.setItem(PENDING_EMAIL_KEY, trimmedEmail);
+        } catch {
+          // Ignore storage error
+        }
+        setNeedsVerification(true);
+      }
       setError(getFriendlyAuthError(authError));
     } finally {
       setSubmitting(false);
@@ -59,6 +90,15 @@ export default function LoginPage() {
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
         {state?.message && <AuthMessage kind="success">{state.message}</AuthMessage>}
         {error && <AuthMessage>{error}</AuthMessage>}
+        {needsVerification && (
+          <button
+            type="button"
+            onClick={handleOpenVerification}
+            className="min-h-11 w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-500/20"
+          >
+            Verify email with 6-digit code
+          </button>
+        )}
         <div>
           <label htmlFor="login-email" className="mb-1.5 block text-sm font-semibold text-slate-200">Email address</label>
           <input
@@ -83,8 +123,15 @@ export default function LoginPage() {
           />
           Stay logged in on this device
         </label>
-        <div className="text-right">
-          <Link to="/forgot-password" className="text-sm font-semibold text-amber-300 hover:text-amber-200">Forgot password?</Link>
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <button
+            type="button"
+            onClick={handleOpenVerification}
+            className="font-semibold text-slate-300 hover:text-white"
+          >
+            Enter 6-digit code
+          </button>
+          <Link to="/forgot-password" className="font-semibold text-amber-300 hover:text-amber-200">Forgot password?</Link>
         </div>
         <SubmitButton loading={submitting}>Sign in</SubmitButton>
       </form>

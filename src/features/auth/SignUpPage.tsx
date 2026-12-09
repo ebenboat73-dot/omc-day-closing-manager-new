@@ -1,11 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { getFriendlyAuthError, signUp } from '../../services/authService';
+import { ensureWorkspaceInitialized } from '../../services/repository';
 import { AuthMessage, AuthPageLayout, SubmitButton } from './AuthPageLayout';
 import { PasswordField } from './PasswordField';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_PATTERN = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
+const PENDING_EMAIL_KEY = 'omc_pending_verification_email';
+const OTP_RESEND_UNTIL_KEY = 'omc_otp_resend_until';
+const RESEND_COOLDOWN_MS = 60_000;
 
 function passwordStrength(password: string) {
   if (!password) return { text: 'Use at least 8 characters, including a letter and a number.', color: 'text-slate-400' };
@@ -27,16 +31,47 @@ export default function SignUpPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     setError('');
-    if (!EMAIL_PATTERN.test(email.trim())) return setError('Enter a valid email address.');
+    const trimmedEmail = email.trim();
+    const trimmedName = fullName.trim();
+    const trimmedStation = stationName.trim();
+
+    if (!EMAIL_PATTERN.test(trimmedEmail)) return setError('Enter a valid email address.');
     if (!PASSWORD_PATTERN.test(password)) return setError('Password must be at least 8 characters and include a letter and a number.');
     if (password !== confirmPassword) return setError('The passwords do not match.');
-    if (!fullName.trim() || !stationName.trim()) return setError('Enter your name and station name.');
+    if (!trimmedName || !trimmedStation) return setError('Enter your name and station name.');
 
     setSubmitting(true);
     try {
-      await signUp(email, password, fullName, stationName);
-      navigate('/check-email', { replace: true, state: { email: email.trim() } });
+      const result = await signUp(trimmedEmail, password, trimmedName, trimmedStation);
+      if (result.confirmationRequired) {
+        try {
+          sessionStorage.setItem(PENDING_EMAIL_KEY, trimmedEmail);
+          sessionStorage.setItem(OTP_RESEND_UNTIL_KEY, String(Date.now() + RESEND_COOLDOWN_MS));
+        } catch {
+          // Ignore storage error
+        }
+        navigate('/check-email', {
+          replace: true,
+          state: { email: trimmedEmail, justSignedUp: true },
+        });
+      } else {
+        if (result.user) {
+          try {
+            await ensureWorkspaceInitialized(result.user.id, {
+              stationName: trimmedStation,
+              managerName: trimmedName,
+            });
+          } catch (workspaceError) {
+            const msg = workspaceError instanceof Error ? workspaceError.message : '';
+            if (!/schema cache|does not exist|could not find the table/i.test(msg)) {
+              throw workspaceError;
+            }
+          }
+        }
+        navigate('/app', { replace: true });
+      }
     } catch (authError) {
       setError(getFriendlyAuthError(authError));
     } finally {

@@ -22,10 +22,10 @@ function ConfigurationScreen() {
         </p>
         <p className="mt-4 rounded-xl border border-slate-700 bg-slate-950 p-4 font-mono text-xs leading-6 text-amber-200">
           VITE_SUPABASE_URL<br />
-          VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY)
+          VITE_SUPABASE_PUBLISHABLE_KEY (or NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
         </p>
         <p className="mt-4 text-xs leading-5 text-slate-400">
-          Add both values in your Vercel project settings and redeploy. Use your project URL and public anon/publishable key only.
+          Add both values in your deployment environment and redeploy. Use your project URL and public publishable/anon key only.
         </p>
       </section>
     </main>

@@ -110,7 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clearPasswordRecovery = useCallback(() => setIsPasswordRecovery(false), []);
   const user = useMemo(
-    () => session?.user ? mapSupabaseUser(session.user) : null,
+    () => (session?.user ? mapSupabaseUser(session.user) : null),
     [session]
   );
   const value = useMemo(

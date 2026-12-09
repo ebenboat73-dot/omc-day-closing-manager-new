@@ -5,7 +5,7 @@ import { getSupabaseClient, setAuthSessionPersistence } from './supabaseClient';
 function requireSupabaseClient() {
   const client = getSupabaseClient();
   if (!client) {
-    throw new Error('App not configured. Add VITE_SUPABASE_URL and a Supabase publishable key to the deployment environment.');
+    throw new Error('App not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to the deployment environment.');
   }
   return client;
 }
@@ -22,18 +22,35 @@ export function mapSupabaseUser(user: SupabaseUser): UserProfile {
   };
 }
 
+export function isUnconfirmedEmailError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const normalized = message.toLowerCase();
+  return normalized.includes('email not confirmed') || normalized.includes('confirm your email');
+}
+
 export function getFriendlyAuthError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? '');
   const normalized = message.toLowerCase();
 
   if (normalized.includes('invalid login credentials') || normalized.includes('invalid credentials')) {
-    return 'Email or password is incorrect.';
+    return 'Email or password is incorrect. If you have not verified your email yet, use your 6-digit verification code.';
   }
   if (normalized.includes('email not confirmed')) {
-    return 'Please confirm your email before signing in. Check your inbox for the confirmation link.';
+    return 'Please confirm your email with your 6-digit verification code before signing in.';
+  }
+  if (
+    normalized.includes('token has expired') ||
+    normalized.includes('otp_expired') ||
+    normalized.includes('invalid token') ||
+    normalized.includes('invalid otp')
+  ) {
+    return 'That 6-digit code is invalid or has expired. Request a new code and try again.';
   }
   if (normalized.includes('user already registered') || normalized.includes('already registered')) {
     return 'An account with this email already exists. Try signing in instead.';
+  }
+  if (normalized.includes('database error saving new user')) {
+    return 'Account database setup is incomplete in Supabase. Run the SQL migration script first.';
   }
   if (normalized.includes('password') && (
     normalized.includes('weak') ||
@@ -41,6 +58,9 @@ export function getFriendlyAuthError(error: unknown): string {
     normalized.includes('should be')
   )) {
     return 'Choose a stronger password with at least 8 characters, including a letter and a number.';
+  }
+  if (normalized.includes('email rate limit') || normalized.includes('over_email_send_rate_limit')) {
+    return 'Email sending limit reached on Supabase. Please wait before requesting another email, or configure custom SMTP in Supabase.';
   }
   if (normalized.includes('rate limit') || normalized.includes('too many requests') || normalized.includes('429')) {
     return 'Too many attempts. Please wait a few minutes and try again.';
@@ -66,10 +86,12 @@ export async function signUp(
   fullName: string,
   stationName: string
 ) {
-  const { data, error } = await requireSupabaseClient().auth.signUp({
+  const client = requireSupabaseClient();
+  const { data, error } = await client.auth.signUp({
     email: email.trim(),
     password,
     options: {
+      emailRedirectTo: `${window.location.origin}/login`,
       data: {
         full_name: fullName.trim(),
         station_name: stationName.trim(),
@@ -77,19 +99,29 @@ export async function signUp(
     },
   });
   if (error) throwFriendlyAuthError(error);
+  if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    throw new Error('An account with this email already exists. Try signing in instead.');
+  }
+  const isVerified = Boolean(data.session && data.user?.email_confirmed_at);
   return {
     user: data.user ? mapSupabaseUser(data.user) : null,
-    confirmationRequired: !data.session,
+    session: isVerified ? data.session : null,
+    confirmationRequired: !isVerified,
   };
 }
 
 export async function signIn(email: string, password: string, persistSession = true) {
   setAuthSessionPersistence(persistSession);
-  const { data, error } = await requireSupabaseClient().auth.signInWithPassword({
+  const client = requireSupabaseClient();
+  const { data, error } = await client.auth.signInWithPassword({
     email: email.trim(),
     password,
   });
   if (error) throwFriendlyAuthError(error);
+  if (data.user && !data.user.email_confirmed_at) {
+    await client.auth.signOut();
+    throw new Error('Please confirm your email with your 6-digit verification code before signing in.');
+  }
   return {
     user: data.user ? mapSupabaseUser(data.user) : null,
     session: data.session,
@@ -119,4 +151,32 @@ export async function resendConfirmation(email: string) {
     email: email.trim(),
   });
   if (error) throwFriendlyAuthError(error);
+}
+
+export async function verifySignUpCode(email: string, token: string) {
+  const client = requireSupabaseClient();
+  const { data, error } = await client.auth.verifyOtp({
+    email: email.trim(),
+    token: token.trim(),
+    type: 'email',
+  });
+  if (error) throwFriendlyAuthError(error);
+  return {
+    user: data.user ? mapSupabaseUser(data.user) : null,
+    session: data.session,
+  };
+}
+
+export async function verifyRecoveryCode(email: string, token: string) {
+  const client = requireSupabaseClient();
+  const { data, error } = await client.auth.verifyOtp({
+    email: email.trim(),
+    token: token.trim(),
+    type: 'recovery',
+  });
+  if (error) throwFriendlyAuthError(error);
+  return {
+    user: data.user ? mapSupabaseUser(data.user) : null,
+    session: data.session,
+  };
 }
